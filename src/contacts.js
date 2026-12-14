@@ -75,10 +75,43 @@ function memberToVCard (member) {
   return lines.join('\r\n')
 }
 
-/** 구성원 배열 → { vcf, count }. 카드가 안 만들어지는 행은 건너뛴다. */
+/** 구성원 배열 → { vcf, count, cards }. 카드가 안 만들어지는 행은 건너뛴다. cards 는 한 사람씩 받기용. */
 function buildVcf (members) {
   const cards = members.map(memberToVCard).filter(Boolean)
-  return { vcf: cards.join('\r\n') + '\r\n', count: cards.length }
+  return { vcf: cards.join('\r\n') + '\r\n', count: cards.length, cards }
+}
+
+function cardName (card) {
+  const line = card.split('\r\n').find((l) => l.startsWith('FN:'))
+  return line ? line.slice(3).replace(/\\(.)/g, '$1') : ''
+}
+
+// ------------------------------------------------------------ 접속한 기기
+
+/** iPhone 에서 Safari 가 아닌 앱 안 브라우저. 이런 곳에서는 .vcf 를 열어도 연락처 추가 화면이 뜨지 않는다. */
+const IN_APP = [
+  [/KAKAOTALK/i, '카카오톡'], [/NAVER\(/i, '네이버 앱'], [/DaumApps/i, '다음 앱'], [/Instagram/i, '인스타그램'],
+  [/FBAN|FBAV/i, '페이스북'], [/\bLine\//i, 'LINE'], [/Whale/i, '웨일'], [/CriOS/, 'Chrome'], [/FxiOS/, 'Firefox'],
+  [/EdgiOS/, 'Edge'], [/GSA\//, 'Google 앱']
+]
+
+/** User-Agent → { label: 'iPhone · Safari', apple, safari, app } */
+function describeDevice (ua = '') {
+  const iphone = /iPhone|iPod/.test(ua)
+  const ipad = /iPad/.test(ua) || (/Macintosh/.test(ua) && /Mobile/.test(ua))
+  const apple = iphone || ipad || /Macintosh/.test(ua)
+  const android = /Android/.test(ua)
+  const found = IN_APP.find(([re]) => re.test(ua))
+  const app = found ? found[1] : apple && /Safari/.test(ua) ? 'Safari' : /Chrome/.test(ua) ? 'Chrome' : ''
+  const device = iphone ? 'iPhone' : ipad ? 'iPad' : android ? 'Android' : /Macintosh/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : '기기'
+  return { label: [device, app].filter(Boolean).join(' · '), apple, safari: apple && app === 'Safari', app }
+}
+
+function record (kind, req) {
+  if (!current) return
+  const device = describeDevice(req.headers['user-agent'])
+  current.hits.push({ at: Date.now(), kind, device: device.label, from: req.socket.remoteAddress })
+  if (current.hits.length > 30) current.hits.shift()
 }
 
 // ------------------------------------------------------------ 안내 페이지
@@ -87,8 +120,14 @@ function escapeHtml (value) {
   return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 }
 
-function landingHtml ({ count, label, vcfPath, expiresAt }) {
+function landingHtml ({ count, label, base, expiresAt, names, device, pageUrl }) {
   const minutes = Math.max(1, Math.round((expiresAt - Date.now()) / 60000))
+  const vcfPath = `${base}/contacts.vcf`
+  // iPhone 인데 Safari 가 아니면 (카카오톡 안, Chrome 등) 연락처 추가 화면이 뜨지 않는다 → Safari 로 열도록 먼저 안내
+  const warn = device.apple && !device.safari
+    ? `<div class="warn"><b>지금 ${escapeHtml(device.app || '다른 앱')} 에서 열렸습니다.</b><br>iPhone 은 <b>Safari</b> 에서 열어야 연락처 추가 화면이 뜹니다. 메뉴(… 또는 공유 버튼)에서 <b>Safari 로 열기</b>를 누르거나, 아래 주소를 길게 눌러 복사해 Safari 에 붙여 넣으세요.<input readonly value="${escapeHtml(pageUrl)}"></div>`
+    : ''
+  const people = names.map((name, i) => `<li><a href="${base}/p/${i}.vcf">${escapeHtml(name)}</a></li>`).join('')
   return `<!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -109,16 +148,27 @@ function landingHtml ({ count, label, vcfPath, expiresAt }) {
   ol { margin: 0; padding-left: 20px; color: inherit; }
   li { margin: 2px 0; }
   .ttl { margin-top: 20px; font-size: 13px; color: #8b95a1; text-align: center; }
+  .btn.sub { background: transparent; color: #3182f6; border: 1px solid #3182f6; margin-top: 0; padding: 12px; font-size: 15px; }
+  .warn { background: #fff4e5; color: #8a4b00; border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; font-size: 14px; }
+  .warn input { display: block; width: 100%; box-sizing: border-box; margin-top: 8px; padding: 8px; font-size: 13px; border: 1px solid #e0c9a6; border-radius: 8px; }
+  details { margin-top: 18px; }
+  summary { color: #8b95a1; font-size: 14px; cursor: pointer; }
+  details ol { margin-top: 8px; font-size: 14px; }
+  details a { color: #3182f6; text-decoration: none; }
 </style></head><body>
 <div class="card">
+  ${warn}
   <h1>📱 연락처 등록</h1>
   <p>아래 버튼을 누르면 ${escapeHtml(label)} 연락처 파일(.vcf)이 열립니다.</p>
   <a class="btn" href="${vcfPath}">전체 연락처 저장</a>
   <div class="count">총 ${count}명의 연락처가 등록됩니다.</div>
   <h2>iPhone</h2>
-  <ol><li>버튼을 누르면 연락처 미리보기가 뜹니다</li><li><b>연락처 ${count}개 모두 추가</b>를 누릅니다</li></ol>
+  <ol><li><b>Safari</b> 에서 버튼을 누르면 연락처 미리보기가 뜹니다</li><li><b>연락처 ${count}개 모두 추가</b>를 누릅니다</li></ol>
+  <p style="margin-top:10px;font-size:14px">미리보기가 안 뜨면 파일로 받은 뒤 <b>파일 앱 → 다운로드</b>에서 contacts.vcf 를 눌러 추가하세요.</p>
+  <a class="btn sub" href="${vcfPath}?download=1">파일로 받기</a>
   <h2>Android</h2>
   <ol><li>버튼을 누르면 <b>contacts.vcf</b> 가 다운로드됩니다</li><li>알림 또는 파일 앱에서 열어 <b>연락처</b> 앱으로 가져옵니다</li><li>저장할 계정을 고르면 끝</li></ol>
+  <details><summary>한 사람씩 추가하기</summary><ol>${people}</ol></details>
   <div class="ttl">이 주소는 약 ${minutes}분 뒤 또는 PC 에서 창을 닫으면 사라집니다.</div>
 </div>
 </body></html>`
@@ -149,10 +199,6 @@ function lanAddress () {
   return candidates.length ? candidates[0].address : null
 }
 
-function isAppleUA (ua) {
-  return /iPhone|iPad|iPod|Macintosh/.test(ua || '')
-}
-
 function handle (req, res) {
   const url = new URL(req.url, 'http://localhost')
   const base = current ? `/c/${current.token}` : null
@@ -162,20 +208,38 @@ function handle (req, res) {
     return
   }
   const rest = url.pathname.slice(base.length)
+  const device = describeDevice(req.headers['user-agent'])
   if (rest === '' || rest === '/') {
+    record('page', req)
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
-    res.end(landingHtml({ count: current.count, label: current.label, vcfPath: `${base}/contacts.vcf`, expiresAt: current.expiresAt }))
+    res.end(landingHtml({
+      count: current.count,
+      label: current.label,
+      base,
+      expiresAt: current.expiresAt,
+      names: current.cards.map(cardName),
+      device,
+      pageUrl: current.url
+    }))
     return
   }
-  if (rest === '/contacts.vcf') {
+  const one = rest.match(/^\/p\/(\d+)\.vcf$/)
+  if (rest === '/contacts.vcf' || one) {
+    const card = one ? current.cards[Number(one[1])] : null
+    if (one && !card) { res.writeHead(404); res.end(); return }
+    const download = url.searchParams.has('download')
+    record(one ? 'one' : download ? 'file' : 'vcf', req)
     // iOS Safari 는 inline 이어야 '연락처 모두 추가' 미리보기를 바로 띄운다. Android 는 파일로 내려받아 연락처 앱으로 연다.
-    const disposition = isAppleUA(req.headers['user-agent']) ? 'inline' : 'attachment'
+    // '파일로 받기'(?download=1) 는 iPhone 에서도 파일 앱에 저장되게 attachment 로 준다.
+    const disposition = device.apple && !download ? 'inline' : 'attachment'
+    const body = one ? card + '\r\n' : current.vcf
     res.writeHead(200, {
       'Content-Type': 'text/vcard; charset=utf-8',
-      'Content-Disposition': `${disposition}; filename="contacts.vcf"`,
+      'Content-Disposition': `${disposition}; filename="${one ? 'contact-' + one[1] : 'contacts'}.vcf"`,
+      'Content-Length': Buffer.byteLength(body),
       'Cache-Control': 'no-store'
     })
-    res.end(current.vcf)
+    res.end(body)
     return
   }
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
@@ -199,7 +263,7 @@ function listen (address) {
 async function start (members, label) {
   await stop()
 
-  const { vcf, count } = buildVcf(members)
+  const { vcf, count, cards } = buildVcf(members)
   if (!count) throw new Error('연락처를 만들 수 있는 구성원이 없습니다.')
 
   const address = lanAddress()
@@ -216,6 +280,8 @@ async function start (members, label) {
     count,
     label,
     vcf,
+    cards,
+    hits: [],
     expiresAt,
     timer: setTimeout(() => { stop() }, TTL_MS)
   }
@@ -235,8 +301,8 @@ async function stop () {
 
 function state () {
   if (!current) return { active: false }
-  const { url, count, expiresAt, label } = current
-  return { active: true, url, count, expiresAt, label }
+  const { url, count, expiresAt, label, hits } = current
+  return { active: true, url, count, expiresAt, label, hits: hits.slice() }
 }
 
-module.exports = { start, stop, state, buildVcf, memberToVCard, lanAddress, TTL_MS }
+module.exports = { start, stop, state, buildVcf, memberToVCard, describeDevice, lanAddress, TTL_MS }

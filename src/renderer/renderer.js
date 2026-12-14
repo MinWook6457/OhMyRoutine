@@ -2081,6 +2081,7 @@ const contactsEl = {
   qr: document.getElementById('contactsQrImage'),
   text: document.getElementById('contactsText'),
   url: document.getElementById('contactsUrl'),
+  seen: document.getElementById('contactsSeen'),
   retry: document.getElementById('contactsRetry'),
   close: document.getElementById('contactsClose')
 }
@@ -2107,6 +2108,26 @@ function stopContactsTimer () {
   contactsState.timer = null
 }
 
+const CONTACT_HIT_TEXT = {
+  page: '안내 페이지를 열었습니다',
+  vcf: '연락처 파일을 받아 갔습니다',
+  file: '연락처를 파일로 내려받았습니다',
+  one: '한 사람 연락처를 받아 갔습니다'
+}
+
+/** 휴대폰이 이 PC 에 실제로 닿았는지 보여준다. 찍었는데 그대로면 네트워크 문제, 받아 갔는데 저장이 안 되면 휴대폰 쪽 문제. */
+async function refreshContactsSeen () {
+  const info = await window.api.contacts.state()
+  if (!contactsState.open || !info.active) return
+  const hits = info.hits || []
+  const last = hits[hits.length - 1]
+  contactsEl.seen.classList.remove('hidden')
+  contactsEl.seen.classList.toggle('ok', Boolean(last))
+  contactsEl.seen.textContent = last
+    ? `${last.device} — ${CONTACT_HIT_TEXT[last.kind] || '접속했습니다'} (${new Date(last.at).toTimeString().slice(0, 8)})`
+    : '아직 휴대폰 접속 없음\nQR 을 찍었는데도 이대로면 휴대폰이 이 PC 에 닿지 못하는 것입니다 (같은 Wi-Fi 인지 확인).'
+}
+
 /** 남은 시간을 1초마다 갱신하고, 만료되면 서버가 이미 내려갔으니 안내만 바꾼다. */
 function startContactsTimer (count, skipped) {
   stopContactsTimer()
@@ -2116,6 +2137,7 @@ function startContactsTimer (count, skipped) {
       stopContactsTimer()
       contactsEl.qr.classList.add('hidden')
       contactsEl.url.classList.add('hidden')
+      contactsEl.seen.classList.add('hidden')
       setContactsMessage('공유 시간이 끝났습니다. 다시 시도를 누르면 새 QR 을 만듭니다.', true)
       return
     }
@@ -2123,6 +2145,7 @@ function startContactsTimer (count, skipped) {
     const s = String(Math.floor((left % 60000) / 1000)).padStart(2, '0')
     const skippedText = skipped ? `\n연락처가 없는 ${skipped}명은 빠졌습니다.` : ''
     setContactsMessage(`${contactsScopeLabel()} ${count}명 · ${m}:${s} 뒤 만료${skippedText}`, false)
+    refreshContactsSeen()
   }
   tick()
   contactsState.timer = setInterval(tick, 1000)
@@ -2132,6 +2155,7 @@ async function loadContacts () {
   stopContactsTimer()
   contactsEl.qr.classList.add('hidden')
   contactsEl.url.classList.add('hidden')
+  contactsEl.seen.classList.add('hidden')
   setContactsMessage('조직 현황을 불러오는 중…', false)
 
   const response = await window.api.contacts.start(contactsState.scope, state.department, contactsScopeLabel(), state.team.myPk)

@@ -847,6 +847,8 @@ body.widget .update-toast { right: 8px; bottom: 48px; }
   user-select: all;
   word-break: break-all;
 }
+.contacts-seen { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); white-space: pre-line; text-align: center; }
+.contacts-seen.ok { color: var(--text-body); font-weight: 600; }
 .contacts-help { margin: 12px 0 14px; font-size: 12px; line-height: 1.5; }
 .contacts-actions { display: flex; gap: 8px; justify-content: center; }
 
